@@ -59,6 +59,20 @@
       "missing_keys": [
         {"key": "model.transformer.wte.weight", "kind": "tied_alias", "tied_to": "model.lm_head.weight"}
       ]
+    },
+    "a12093854c078f335fd026f7bb026803f17ee076ce39036254d7e9b52885529a": {
+      "name": "2B step-1 GPT (checkpoint-108307, train_short_v2 + legacy + LLM sets)",
+      "paths": [
+        "18 phase 2B GPT retrain/results/gpt_train_v1/checkpoint-108307/model.safetensors"
+      ],
+      "encoder_key": "base_v2",
+      "trained_scale": "unit",
+      "model_name": "ai-forever/rugpt3small_based_on_gpt2",
+      "model_type": "GPT",
+      "ctrl_embed_dim": 768,
+      "missing_keys": [
+        {"key": "model.transformer.wte.weight", "kind": "tied_alias", "tied_to": "model.lm_head.weight"}
+      ]
     }
   }
 }
