@@ -16,6 +16,7 @@ GEN_OPTS_V2 = {   # beam search
     "early_stopping": True,
 }
 
+# top_k unset: the GenerationConfig default 50 applies; D37 confirmed V3 for 89194 and folder 14.
 GEN_OPTS_V3 = {   # default TinyStyler sampling params
     "do_sample": True,
     "top_p": 0.8,
