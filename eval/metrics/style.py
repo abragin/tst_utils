@@ -108,7 +108,7 @@ def load_style_encoder(key):
     # An explicit False removes the spurious Mistral-regex warning that
     # transformers 4.57.3 prints for a config written by 4.57.3 (base_v2),
     # and applies no correction; never True
-    # (docs/issues/spurious-mistral-regex-warning.md, task 5.2).
+    # (docs/issues/resolved/spurious-mistral-regex-warning.md, task 5.2).
     return SentenceTransformer(snapshot_path,
                                tokenizer_kwargs={"fix_mistral_regex": False})
 
