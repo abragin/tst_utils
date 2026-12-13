@@ -44,7 +44,14 @@ class TSTGenerator:
       ``max_new_tokens`` for GPT (decoder-only) and to the decoder
       ``max_length`` for T5 (encoder-decoder).
     - ``min_output_length`` — generated-token floor (``min_new_tokens`` for
-      GPT, ``min_length`` for T5).
+      GPT, ``min_length`` for T5). The default is 1 (it was 32 until
+      2026-12-13). On the GPT path a floor of 32 binds only for outputs under
+      32 tokens: on inputs of 32 to 128 tokens it changed 11 of 2,280 outputs
+      (S5 of task 2026-12-10-2b-generation-params). On short inputs it forces
+      length: the ``nontoxic`` outputs of the 2B toxicity benchmark have a
+      median of 11 to 17 tokens, and the human references 12. Before the
+      2026-06-02 refactor, the old ``min_length=32`` on the embeddings path
+      was a no-op for inputs of at least 32 tokens. D37 uses 1.
 
     Train -> inference relationship: a model trained with per-side
     ``max_side_length`` concatenates source+target for GPT, so a reasonable
@@ -67,7 +74,7 @@ class TSTGenerator:
         generate_options=GEN_OPTS_V1,
         max_input_length=None,   # tokens kept from the input (truncation budget)
         max_output_length=None,  # generated tokens (max_new_tokens for GPT, decoder max_length for T5)
-        min_output_length=32,    # generated-token floor (min_new_tokens for GPT, min_length for T5)
+        min_output_length=1,     # generated-token floor (min_new_tokens for GPT, min_length for T5); was 32 until 2026-12-13, see the class docstring
         assert_norm=None,
         *,
         max_length=None,  # split into max_input_length / max_output_length; sentinel for the old name
