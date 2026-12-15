@@ -151,3 +151,75 @@ class TestModelRevision:
             use_safetensors=True,
         )
         assert model.config._commit_hash == self.EXPECTED_CONFIG_REVISION
+
+
+# ---------------------------------------------------------------------------
+# Load-path guard (finding R9): calculate_perplexity must load by path
+# ---------------------------------------------------------------------------
+
+
+class _StopComputation(Exception):
+    """Sentinel raised by the fake model so no real compute runs."""
+
+
+class _FakeEnc(dict):
+    def to(self, device):
+        return self
+
+
+class _FakeCausalLM:
+    device = "cpu"
+
+    def to(self, device):
+        return self
+
+    def eval(self):
+        return self
+
+    def __call__(self, *args, **kwargs):
+        raise _StopComputation
+
+
+class _FakeTokenizer:
+    def __call__(self, *args, **kwargs):
+        return _FakeEnc(input_ids=object())
+
+
+def test_calculate_perplexity_loads_from_resolved_path(monkeypatch):
+    """The model and tokenizer loads receive the resolver's path, never the
+    hub id. No model and no network: the resolver and both from_pretrained
+    calls are stubbed, the stubs record their first argument, and the fake
+    model's forward raises a sentinel before any real compute."""
+    from tst_utils.eval.metrics import naturality as naturality_module
+    from tst_utils.eval.model_names import PERPL_MODEL_NAME
+
+    sentinel = "/snap/rugpt3small"
+    resolver_calls = []
+    load_calls = []
+
+    def fake_resolve(hub_id):
+        resolver_calls.append(hub_id)
+        return sentinel
+
+    class FakeAutoModelForCausalLM:
+        @classmethod
+        def from_pretrained(cls, first, *args, **kwargs):
+            load_calls.append(first)
+            return _FakeCausalLM()
+
+    class FakeAutoTokenizer:
+        @classmethod
+        def from_pretrained(cls, first, *args, **kwargs):
+            load_calls.append(first)
+            return _FakeTokenizer()
+
+    monkeypatch.setattr(naturality_module, "resolve_snapshot", fake_resolve)
+    monkeypatch.setattr(naturality_module, "AutoModelForCausalLM",
+                        FakeAutoModelForCausalLM)
+    monkeypatch.setattr(naturality_module, "AutoTokenizer", FakeAutoTokenizer)
+
+    with pytest.raises(_StopComputation):
+        naturality_module.calculate_perplexity(["Привет, мир."])
+
+    assert resolver_calls == [PERPL_MODEL_NAME]
+    assert load_calls == [sentinel, sentinel]
