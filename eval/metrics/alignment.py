@@ -13,28 +13,34 @@ Two scorers (same return contract):
                             BI/CL (zero drift, ~1.8×), mBERT for filtering/gender.
                             See the class docstring for the rationale.
 
-Model revisions — both SimAlign loads stay unpinned
---------------------------------------------------
+Model revisions — both SimAlign loads are pinned through the snapshot registry
+--------------------------------------------------------------------------------
 SentenceAligner.__init__ takes model, token_type, distortion, matching_methods,
-device and layer. It takes no revision, so SimAlign names and loads the model, and
-neither call site here can pin one:
+device and layer. It takes no revision, so neither call site here can pin a load
+by name. Instead both classes resolve the model name to a local snapshot path
+before constructing SentenceAligner: `_resolve_aligner_model` maps the SimAlign
+alias "bert" to bert-base-multilingual-cased and then calls `resolve_snapshot`
+(`tst_utils/eval/local_snapshots.py`), which returns the pinned
+`SCORER_SNAPSHOTS` folder (cache first; strict mode raises when it is missing
+or partial). A name that is neither the alias nor a registry entry raises the
+resolver's `ValueError`; there is no load by Hub name. This reverses the
+unpinned-load decision of 2026-10-06 (task `2026-12-13-hub-free-scorer-loads`):
+the loads are pinned, through the registry, at the commits recorded there.
 
-  - AlignmentScorer builds its aligner in _make_aligner.
-  - BatchedAligner builds self._sa in its constructor. **This is the production path
-    and the path tst_utils/eval/tests/test_performance_golden.py uses.**
+  - AlignmentScorer builds its aligner in _make_aligner (its fallback_model
+    builds another AlignmentScorer, so it resolves the same way).
+  - BatchedAligner builds self._sa in its constructor (its lazy fallback_model
+    builds another BatchedAligner on first overflow). **This is the production
+    path and the path tst_utils/eval/tests/test_performance_golden.py uses.**
+    The golden builds it with ai-forever/ruRoberta-large at layer 8 and a
+    cointegrated/rubert-tiny2 fallback at layer 3.
 
-Which models this reaches: the default model alias is "bert", which SimAlign maps to
-bert-base-multilingual-cased. The golden builds BatchedAligner with
-ai-forever/ruRoberta-large at layer 8 and a cointegrated/rubert-tiny2 fallback at
-layer 3. Measured in tallin's cache on 2026-10-06: ruRoberta-large holds two
-snapshots (5192d064..., cc30a74b...), rubert-tiny2 holds two (dad72b8f...,
-e8ed3b0c...), and bert-base-multilingual-cased holds one
-(3f076fdb1ab68d5b2880cb87a0886f315b8146f8). Two cached snapshots mean two candidate
-instruments under one name.
-
-Each class also re-loads the tokenizer when add_prefix_space is False, and those two
-calls are deliberately left unpinned: a tokenizer pin would not cover the weights,
-so it would suggest a guarantee the load does not give.
+Each class also re-loads the tokenizer when add_prefix_space is False, and the
+mBERT tokenizer is replaced with the slow `BertTokenizer` after construction
+(decision 7 of the task: by alias SimAlign loads `BertTokenizer`, by path it
+would load `BertTokenizerFast`). Those re-loads read the same resolved snapshot
+path, so the pin covers them too. `bi_cl_cleaner.py` resolves its rubert-tiny2
+SimAlign load through the same mapping function.
 
 Usage:
     scorer = AlignmentScorer()
@@ -75,7 +81,57 @@ from typing import List
 
 import numpy as np
 
+from tst_utils.eval.local_snapshots import resolve_snapshot
+
 LOG = logging.getLogger(__name__)
+
+# SimAlign's own alias table (simalign.simalign.SentenceAligner) maps "bert" to
+# bert-base-multilingual-cased. Live callers pass only this alias plus registry
+# hub ids (checked 2026-12-15, task 2026-12-13-hub-free-scorer-loads S3), so the
+# table here has one entry; when simalign changes, re-check its table.
+ALIGNER_MODEL_ALIASES = {"bert": "bert-base-multilingual-cased"}
+
+_MBERT_HUB_ID = "bert-base-multilingual-cased"
+
+
+def _resolve_aligner_model(model):
+    """Return `(hub_id, snapshot_path)` for an aligner model name or alias.
+
+    The alias is mapped to its hub id first, then the hub id resolves through
+    the pinned snapshot registry; an unregistered name raises the resolver's
+    `ValueError`.
+    """
+    hub_id = ALIGNER_MODEL_ALIASES.get(model, model)
+    return hub_id, resolve_snapshot(hub_id)
+
+
+def resolve_aligner_snapshot(model):
+    """Local snapshot path for an aligner model name or alias (see above)."""
+    return _resolve_aligner_model(model)[1]
+
+
+def _adjust_aligner_tokenizer(embed_loader, model_path, hub_id):
+    """Replace the SimAlign tokenizer in place; return the tokenizer in use.
+
+    mBERT only: by alias SimAlign loads the slow `BertTokenizer`, by path it
+    would load `BertTokenizerFast`, so the slow tokenizer is re-loaded from
+    the snapshot path (decision 7 of the task; rubert-tiny2 stays fast).
+    Otherwise, RoBERTa-family tokenizers (add_prefix_space is False) are
+    re-loaded from the same path with add_prefix_space=True, as before.
+    """
+    tok = embed_loader.tokenizer
+    if hub_id == _MBERT_HUB_ID:
+        from transformers import BertTokenizer
+
+        tok = BertTokenizer.from_pretrained(model_path)
+    elif getattr(tok, "add_prefix_space", None) is False:
+        from transformers import AutoTokenizer
+
+        tok = AutoTokenizer.from_pretrained(model_path, add_prefix_space=True)
+    else:
+        return tok
+    embed_loader.tokenizer = tok
+    return tok
 
 
 class AlignmentScorer:
@@ -85,9 +141,11 @@ class AlignmentScorer:
     Parameters
     ----------
     model : str
-        SimAlign model alias. "bert" = bert-base-multilingual-cased (cached on tallin.vpn).
-        "xlmr" = xlm-roberta-base. Russian models: "cointegrated/rubert-tiny2",
-        "ai-forever/ruBert-base", "ai-forever/ruRoberta-large".
+        Hub id in the SCORER_SNAPSHOTS registry, or the SimAlign alias "bert"
+        (= bert-base-multilingual-cased); resolved to the pinned local snapshot
+        path before the SimAlign load (see the module docstring). Russian
+        models in the registry: "cointegrated/rubert-tiny2",
+        "ai-forever/ruRoberta-large".
     method : str
         Alignment method: "itermax" (recommended), "inter", "fwd", "rev".
     bi_threshold : float or None
@@ -163,20 +221,18 @@ class AlignmentScorer:
         self.max_words_per_side = max_words_per_side
 
         def _make_aligner(model_id):
+            hub_id, model_path = _resolve_aligner_model(model_id)
             al = SentenceAligner(
-                model=model_id,
+                model=model_path,
                 token_type="word",
                 matching_methods=self._method_char(method),
                 device=device,
             )
             # RoBERTa-family tokenizers require add_prefix_space=True for pretokenized
-            # inputs (simalign calls tokenizer with is_split_into_words=True).
-            tok = al.embed_loader.tokenizer
-            if getattr(tok, "add_prefix_space", None) is False:
-                from transformers import AutoTokenizer
-                al.embed_loader.tokenizer = AutoTokenizer.from_pretrained(
-                    model_id, add_prefix_space=True
-                )
+            # inputs (simalign calls tokenizer with is_split_into_words=True);
+            # mBERT's tokenizer is replaced with the slow one. Both re-loads
+            # read the resolved snapshot path.
+            _adjust_aligner_tokenizer(al.embed_loader, model_path, hub_id)
             # Clamp the requested layer to the model depth: SimAlign defaults to
             # layer 8, but small fallback models (e.g. rubert-tiny2, 3 hidden layers)
             # have fewer — without this the fallback raised ValueError at encode time
@@ -459,7 +515,9 @@ class BatchedAligner:
     `fallback_model` mirrors `AlignmentScorer`: pairs whose source or target exceeds
     the primary model's subword budget are scored per-pair with the fallback
     (cold path — 0% of the short eval set). Reuses SimAlign's tokenizer, embedding
-    model, and static `get_similarity`/`apply_distortion`/`iter_max`.
+    model, and static `get_similarity`/`apply_distortion`/`iter_max`. Model names
+    resolve through the pinned snapshot registry (see the module docstring); an
+    unregistered name raises `ValueError`.
     """
 
     DEFAULT_CL_THRESHOLD = 0.25
@@ -511,20 +569,20 @@ class BatchedAligner:
         self._device_str = device
 
         # Reuse SimAlign's tokenizer + emb model + static matching (bit-exact, Step-2 spike).
+        # The model name resolves to the pinned snapshot path first (module docstring).
+        hub_id, model_path = _resolve_aligner_model(model)
         self._sa = SentenceAligner(
-            model=model, token_type="word", matching_methods="i",
+            model=model_path, token_type="word", matching_methods="i",
             device=device, layer=layer,
         )
-        self._tok = self._sa.embed_loader.tokenizer
         self._emb_model = self._sa.embed_loader.emb_model
         self._device = self._sa.embed_loader.device
-        # RoBERTa-family tokenizers need add_prefix_space for pretokenized input.
-        if getattr(self._tok, "add_prefix_space", None) is False:
-            from transformers import AutoTokenizer
-            self._tok = AutoTokenizer.from_pretrained(
-                self._sa.model, add_prefix_space=True
-            )
-            self._sa.embed_loader.tokenizer = self._tok
+        # RoBERTa-family tokenizers need add_prefix_space for pretokenized input;
+        # mBERT's tokenizer is replaced with the slow one (decision 7). Both
+        # re-loads read the resolved snapshot path.
+        self._tok = _adjust_aligner_tokenizer(
+            self._sa.embed_loader, model_path, hub_id
+        )
 
         # Subword budget for the primary model (overflow → fallback). RoBERTa-family
         # reserve extra positions (padding_idx offset), so subtract a margin.

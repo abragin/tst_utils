@@ -1,7 +1,7 @@
 """
 BI/CL span removal using a soft ensemble of SimAlign density and a fine-tuned token classifier.
 
-Model provenance — the classifier path is ambiguous, the SimAlign load is unpinnable
+Model provenance — the classifier path is ambiguous, the SimAlign load is pinned
 -----------------------------------------------------------------------------------
 BiClEnsemble loads its token classifier from a local directory, and a local path is
 weaker than a revision, because it is not content addressed. Two candidate
@@ -17,9 +17,12 @@ cannot be told apart by size, and the caller's path string is the whole record o
 which model ran. A host decision of 2026-10-06 leaves this as a docstring record,
 with no hash and no check.
 
-The SimAlign load in the constructor names cointegrated/rubert-tiny2 as a literal and
-cannot pin it: SentenceAligner takes no revision argument. Tallin's cache holds two
-snapshots of that model.
+The SimAlign load in the constructor names cointegrated/rubert-tiny2 and resolves
+it through the pinned snapshot registry (`resolve_snapshot` in
+`tst_utils/eval/local_snapshots.py`, via `alignment.resolve_aligner_snapshot`):
+the path is the pin, since SentenceAligner takes no revision argument (task
+`2026-12-13-hub-free-scorer-loads`, reversing the unpinned-load decision of
+2026-10-06).
 
 Usage:
     from tst_utils.eval.bi_cl_cleaner import BiClEnsemble, remove_bi_span_greedy
@@ -501,7 +504,10 @@ class BiClEnsemble:
         except ImportError:
             raise ImportError("transformers is required: pip install transformers")
 
-        from tst_utils.eval.metrics.alignment import AlignmentScorer
+        from tst_utils.eval.metrics.alignment import (
+            AlignmentScorer,
+            resolve_aligner_snapshot,
+        )
 
         self.alpha = alpha
         self.threshold = threshold
@@ -514,10 +520,10 @@ class BiClEnsemble:
         self._AlignmentScorer = AlignmentScorer
 
         # SimAlign — rubert-tiny2, layer=3 (model has only 4 layers; default 8 crashes)
-        # Unpinnable: SentenceAligner takes no revision argument. See the module
-        # docstring. Tallin's cache holds two snapshots of this model.
+        # Pinned by path: resolve_aligner_snapshot maps the hub id to its
+        # SCORER_SNAPSHOTS folder; SentenceAligner takes no revision argument.
         self._sa_aligner = SentenceAligner(
-            model="cointegrated/rubert-tiny2",
+            model=resolve_aligner_snapshot("cointegrated/rubert-tiny2"),
             token_type="word",
             matching_methods="i",   # itermax
             device=device,
