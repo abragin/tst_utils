@@ -110,26 +110,37 @@ def resolve_aligner_snapshot(model):
     return _resolve_aligner_model(model)[1]
 
 
-def _adjust_aligner_tokenizer(embed_loader, model_path, hub_id):
-    """Replace the SimAlign tokenizer in place; return the tokenizer in use.
+def _production_aligner_tokenizer(hub_id, model_path, current_tokenizer=None):
+    """The tokenizer production aligners use for `hub_id`, from `model_path`.
 
-    mBERT only: by alias SimAlign loads the slow `BertTokenizer`, by path it
-    would load `BertTokenizerFast`, so the slow tokenizer is re-loaded from
-    the snapshot path (decision 7 of the task; rubert-tiny2 stays fast).
-    Otherwise, RoBERTa-family tokenizers (add_prefix_space is False) are
-    re-loaded from the same path with add_prefix_space=True, as before.
+    The single home of the tokenizer adjustment branch (decision 7):
+    mBERT -> the slow `BertTokenizer` from the path (by alias SimAlign loads
+    it; by path it would load `BertTokenizerFast`). Otherwise the SimAlign
+    load (`AutoTokenizer` from the path when no `current_tokenizer` is given,
+    as the tests build it), re-loaded with add_prefix_space=True when the
+    current tokenizer is a RoBERTa-family one (add_prefix_space is False) --
+    so rubert-tiny2 and ruRoberta-large stay fast with the prefix space, and
+    any other current tokenizer is returned unchanged.
     """
-    tok = embed_loader.tokenizer
     if hub_id == _MBERT_HUB_ID:
         from transformers import BertTokenizer
 
-        tok = BertTokenizer.from_pretrained(model_path)
-    elif getattr(tok, "add_prefix_space", None) is False:
+        return BertTokenizer.from_pretrained(model_path)
+    if current_tokenizer is None:
         from transformers import AutoTokenizer
 
-        tok = AutoTokenizer.from_pretrained(model_path, add_prefix_space=True)
-    else:
-        return tok
+        current_tokenizer = AutoTokenizer.from_pretrained(model_path)
+    if getattr(current_tokenizer, "add_prefix_space", None) is False:
+        from transformers import AutoTokenizer
+
+        return AutoTokenizer.from_pretrained(model_path, add_prefix_space=True)
+    return current_tokenizer
+
+
+def _adjust_aligner_tokenizer(embed_loader, model_path, hub_id):
+    """Replace the SimAlign tokenizer in place; return the tokenizer in use."""
+    tok = _production_aligner_tokenizer(
+        hub_id, model_path, embed_loader.tokenizer)
     embed_loader.tokenizer = tok
     return tok
 

@@ -304,10 +304,26 @@ def test_subword_upperbound_guard_is_sound(model_id, margin, mpe):
     proactive guard counts) plus the margin is a TRUE upper bound on the encoder's
     actual position count. If this ever fails, the guard could pass an over-budget
     sequence to the primary and trip the CUDA positional-index assert. Tokenizer-only
-    (no model weights) — cheap."""
+    (no model weights) — cheap.
+
+    The tokenizer is the one production BatchedAligner uses, built from the
+    resolved snapshot path (never by Hub name: offline, a by-name fast
+    tokenizer with vocab > 100,000 makes transformers call model_info --
+    mechanism 2 -- which raises under HF_HUB_OFFLINE=1). Until 2026-12-15
+    this test loaded `AutoTokenizer.from_pretrained(model_id,
+    add_prefix_space=True)` by name, so for mBERT it tested the FAST
+    tokenizer while production used the slow one -- the guard was being
+    checked against a tokenizer production never uses.
+    """
     import re
-    from transformers import AutoTokenizer
-    tok = AutoTokenizer.from_pretrained(model_id, add_prefix_space=True)
+
+    from tst_utils.eval.metrics.alignment import (
+        _production_aligner_tokenizer,
+        _resolve_aligner_model,
+    )
+
+    hub_id, model_path = _resolve_aligner_model(model_id)
+    tok = _production_aligner_tokenizer(hub_id, model_path)
 
     def clean(w):
         c = re.sub(r'^[^\w]+|[^\w]+$', '', w, flags=re.UNICODE)
