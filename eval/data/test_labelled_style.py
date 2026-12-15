@@ -273,7 +273,13 @@ def test_load_style_encoder_passes_fix_mistral_regex_false(monkeypatch):
     from tst_utils.eval.metrics import style as style_module
     seen = {}
     monkeypatch.setattr(style_module, "snapshot_download",
-                        lambda hub_id, revision: "/nonexistent/snapshot")
+                        lambda hub_id, revision=None, **kwargs: "/nonexistent/snapshot")
+    # Presence check passes on the stub path, and strictness is forced off so
+    # the result does not depend on the ambient environment (decision 8 made
+    # the presence check run before the hash check).
+    monkeypatch.setattr(style_module, "_missing_registered_files",
+                        lambda *args, **kwargs: [])
+    monkeypatch.setattr(style_module, "is_strict", lambda: False)
     monkeypatch.setattr(style_module, "check_snapshot_hashes",
                         lambda *args: None)
 
@@ -286,3 +292,30 @@ def test_load_style_encoder_passes_fix_mistral_regex_false(monkeypatch):
                         fake_sentence_transformer)
     style_module.load_style_encoder("base_v1")
     assert seen["kwargs"] == {"tokenizer_kwargs": {"fix_mistral_regex": False}}
+
+
+def test_load_style_encoder_strict_partial_raises_without_download(monkeypatch):
+    """Strict mode with a partial snapshot raises ScorerSnapshotMissingError
+    naming the hub id and the missing files, before any download (decision 8)."""
+    from tst_utils.eval.local_snapshots import ScorerSnapshotMissingError
+    from tst_utils.eval.metrics import style as style_module
+
+    downloads = []
+
+    def fake_snapshot_download(hub_id, revision=None, **kwargs):
+        if kwargs.get("local_files_only"):
+            return "/nonexistent/snapshot"
+        downloads.append((hub_id, revision, kwargs))
+        return "/nonexistent/snapshot"
+
+    monkeypatch.setattr(style_module, "snapshot_download",
+                        fake_snapshot_download)
+    monkeypatch.setattr(style_module, "_missing_registered_files",
+                        lambda *args, **kwargs: ["model.safetensors"])
+    monkeypatch.setattr(style_module, "is_strict", lambda: True)
+    with pytest.raises(ScorerSnapshotMissingError) as excinfo:
+        style_module.load_style_encoder("base_v1")
+    text = str(excinfo.value)
+    assert "abragin/ruBert-style-base" in text
+    assert "model.safetensors" in text
+    assert downloads == []
