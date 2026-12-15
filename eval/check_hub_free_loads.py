@@ -26,11 +26,21 @@ records files opened under a snapshot root as a cross-check only (safetensors
 files are mmap'ed in Rust and are not seen by the hook).
 
 The child prints one JSON line: case, mode, ok, error, hub_attempts,
-other_attempts, opened. The parent prints one table line per case and mode,
-writes every result to `<out>/probe.json` (default: env `TP_OUTPUT_DIR`, else
-the current directory), and prints the library versions. Exit 0 iff every
-executed load case is ok with 0 attempts in both modes and (when executed)
-the positive control counted at least 1 Hub attempt; else exit 1.
+other_attempts, opened, is_strict, device. The parent prints one table line
+per case and mode, writes every result to `<out>/probe.json` (default: env
+`TP_OUTPUT_DIR`, else the current directory), and prints the library
+versions. Exit 0 iff every executed load case is ok with 0 attempts in both
+modes, prints is_strict() True in strict mode and False in online mode
+(the parent sets `HF_HUB_OFFLINE=0` and removes `TP_REQUIRE_CACHED_MODELS`
+for online), and (when executed) the positive control counted at least 1
+Hub attempt; else exit 1.
+
+Two suites (`--suite probe|callsites|all`, default `all`): the S1 probe cases
+(raw loads by path, CPU) and the S5 call-site cases (through the real
+tst_utils code, one per call site in scope). Call-site cases take `--device`
+(default `auto`: cuda if available else cpu; the S5 job is a gpu job); the
+probe cases always load on CPU. In strict mode the parent also requires
+is_strict() to be True -- the online child is never strict by construction.
 
 Snapshot paths: root is env `HF_HUB_CACHE`, else
 `huggingface_hub.constants.HF_HUB_CACHE`; path =
@@ -84,7 +94,41 @@ def snapshot_path(hub_id):
 
 
 def snapshot_roots():
-    return [snapshot_path(hub_id) for hub_id in PINS]
+    roots = [snapshot_path(hub_id) for hub_id in PINS]
+    # The style encoders' snapshots (not in PINS) are audit roots too, so the
+    # style load cases record the files they open.
+    try:
+        registry_path = os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "style_encoders.json")
+        with open(registry_path, encoding="utf-8") as fh:
+            registry = json.load(fh)
+        for key in ("base_v1", "base_v2"):
+            entry = registry[key]
+            folder = "models--" + entry["hub_id"].replace("/", "--")
+            roots.append(os.path.join(
+                hf_hub_cache_root(), folder, "snapshots", entry["revision"]))
+    except Exception:
+        pass
+    return roots
+
+
+def _ensure_repo_root():
+    root = os.path.dirname(os.path.dirname(
+        os.path.dirname(os.path.abspath(__file__))))
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    return root
+
+
+def _resolve_device(device_arg):
+    if device_arg and device_arg != "auto":
+        return device_arg
+    try:
+        import torch
+
+        return "cuda" if torch.cuda.is_available() else "cpu"
+    except Exception:
+        return "cpu"
 
 
 # ---------------------------------------------------------------------------
@@ -351,7 +395,7 @@ def case_positive_control():
     AutoTokenizer.from_pretrained("bert-base-multilingual-cased")
 
 
-CASES = {
+PROBE_CASES = {
     "rugpt3small": case_rugpt3small,
     "ru_roberta": case_ru_roberta,
     "rubert_tiny2": case_rubert_tiny2,
@@ -365,7 +409,177 @@ CASES = {
     POSITIVE_CONTROL_NAME: case_positive_control,
 }
 
-CASE_ORDER = list(CASES.keys())
+# ---------------------------------------------------------------------------
+# Call-site cases (S5): one per call site in scope, through the real
+# tst_utils code, each with the source line it copies cited. The device comes
+# from --device (cuda on the gpu job, cpu when forced).
+# ---------------------------------------------------------------------------
+
+_SRC_TEXT = "Маша читает книгу дома."
+_STYLED_TEXT = "Маша дома читает книгу дома."
+
+
+def _call_naturality(device):
+    _ensure_repo_root()
+    from tst_utils.eval.metrics.naturality import calculate_perplexity
+
+    # tst_utils/eval/metrics/naturality.py (calculate_perplexity)
+    calculate_perplexity([_SRC_TEXT, "Привет, мир."], batch_size=2)
+
+
+def _call_alignment_scorer(device):
+    _ensure_repo_root()
+    from tst_utils.eval.metrics.alignment import AlignmentScorer
+
+    # tst_utils/eval/metrics/alignment.py AlignmentScorer (fallback_model eager)
+    scorer = AlignmentScorer(
+        model="ai-forever/ruRoberta-large",
+        fallback_model="cointegrated/rubert-tiny2",
+        device=device,
+    )
+    scorer.score_pair(_SRC_TEXT, _STYLED_TEXT)
+
+
+def _call_batched_production(device):
+    _ensure_repo_root()
+    from tst_utils.eval.metrics.alignment import BatchedAligner
+
+    # 18 phase 2B GPT retrain/_gen_sweep/time_one_config.py:84-89
+    # (_build_scorers align build): the fallback is an eager BatchedAligner
+    # instance, not the lazy fallback_model path.
+    align = BatchedAligner(
+        model="ai-forever/ruRoberta-large", layer=8, method="itermax",
+        score_fn="rolling_max", window=9, device=device,
+        fallback=BatchedAligner(
+            model="cointegrated/rubert-tiny2", layer=3, method="itermax",
+            score_fn="span", min_span=4, device=device))
+    align.score_pair(_SRC_TEXT, _STYLED_TEXT)
+
+
+def _call_batched_mbert_alias(device):
+    _ensure_repo_root()
+    from tst_utils.eval.metrics.alignment import BatchedAligner
+
+    # tst_utils/eval/metrics/gender_consistency.py:95 (BatchedAligner model="bert")
+    align = BatchedAligner(model="bert", device=device)
+    tok_name = type(align._sa.embed_loader.tokenizer).__name__
+    if tok_name != "BertTokenizer":
+        raise AssertionError(
+            f"mBERT alias tokenizer is {tok_name}, expected BertTokenizer (slow)")
+    align.score_pair(_SRC_TEXT, _STYLED_TEXT)
+
+
+def _call_gender(device):
+    _ensure_repo_root()
+    from tst_utils.eval.metrics.gender_consistency import (
+        GenderConsistencyScorer,
+    )
+
+    # tst_utils/eval/metrics/gender_consistency.py (GenderConsistencyScorer)
+    scorer = GenderConsistencyScorer(device=device)
+    scorer.score_pair("Он читал книгу дома.", "Она читала книгу дома.")
+
+
+def _call_entity_labse(device):
+    _ensure_repo_root()
+    from tst_utils.eval.metrics.entity_consistency import (
+        EntityConsistencyScorer,
+    )
+
+    # entity_consistency.py NER pipeline (:205ff) + LaBSE (:256); pre_clean off
+    # as in production, use_labse on so both loads happen.
+    scorer = EntityConsistencyScorer(
+        device=device, pre_clean=False, use_labse=True)
+    scorer.score_pair(_SRC_TEXT, _STYLED_TEXT)
+
+
+def _call_entity_bert_score_model(device):
+    _ensure_repo_root()
+    from tst_utils.eval.metrics.entity_consistency import (
+        EntityConsistencyScorer,
+    )
+
+    # entity_consistency.py:285-287 (the bert_score_model branch). The branch
+    # loads lazily on first score_pair, so construction alone would not
+    # exercise it; one scored pair does.
+    scorer = EntityConsistencyScorer(
+        device=device, pre_clean=False, use_bert_score=True,
+        bert_score_model="bert-base-multilingual-cased")
+    scorer.score_pair(_SRC_TEXT, _STYLED_TEXT)
+
+
+def _call_meaning(device):
+    _ensure_repo_root()
+    from tst_utils.eval.metrics.meaning import b_score, calc_labse_embeddings
+
+    # meaning.py calc_labse_embeddings (:83-84) and b_score (:146)
+    calc_labse_embeddings([_SRC_TEXT, _STYLED_TEXT])
+    b_score([_SRC_TEXT], [_STYLED_TEXT])
+
+
+def _call_bi_cl(device):
+    _ensure_repo_root()
+    from tst_utils.eval.metrics.alignment import resolve_aligner_snapshot
+
+    # bi_cl_cleaner.py BiClEnsemble constructor: the SimAlign aligner load is
+    # at its :525 (after the unit-4 edit). When the classifier weights are
+    # present, the full constructor runs; when they are absent in this
+    # environment, the constructor cannot complete, so the case covers the
+    # aligner load exactly as the constructor builds it (same resolver path,
+    # token_type, matching and layer) and aligns one pair with it.
+    root = _ensure_repo_root()
+    model_path = os.path.join(
+        root, "15 metrics exploration/data/bi_cl_model/best")
+    weights = [name for name in ("model.safetensors", "pytorch_model.bin")
+               if os.path.isfile(os.path.join(model_path, name))]
+    if weights:
+        from tst_utils.eval.bi_cl_cleaner import BiClEnsemble
+
+        ensemble = BiClEnsemble(model_path=model_path, device=device)
+        ensemble.score_pair(_SRC_TEXT, _STYLED_TEXT)
+    else:
+        from simalign import SentenceAligner
+
+        aligner = SentenceAligner(
+            model=resolve_aligner_snapshot("cointegrated/rubert-tiny2"),
+            token_type="word", matching_methods="i", device=device, layer=3)
+        aligner.get_word_aligns(
+            _SRC_TEXT.split(), _STYLED_TEXT.split())
+
+
+def _call_style_base_v1(device):
+    _ensure_repo_root()
+    from tst_utils.eval.metrics.style import load_style_encoder
+
+    # tst_utils/eval/metrics/style.py load_style_encoder (:102ff, decision 8)
+    load_style_encoder("base_v1")
+
+
+def _call_style_base_v2(device):
+    _ensure_repo_root()
+    from tst_utils.eval.metrics.style import load_style_encoder
+
+    load_style_encoder("base_v2")
+
+
+CALLSITE_CASES = {
+    "naturality": _call_naturality,
+    "alignment_scorer": _call_alignment_scorer,
+    "batched_production": _call_batched_production,
+    "batched_mbert_alias": _call_batched_mbert_alias,
+    "gender": _call_gender,
+    "entity_labse": _call_entity_labse,
+    "entity_bert_score": _call_entity_bert_score_model,
+    "meaning": _call_meaning,
+    "bi_cl": _call_bi_cl,
+    "style_v1": _call_style_base_v1,
+    "style_v2": _call_style_base_v2,
+}
+
+CASES = {**PROBE_CASES, **CALLSITE_CASES}
+PROBE_ORDER = list(PROBE_CASES.keys())
+CALLSITE_ORDER = list(CALLSITE_CASES.keys())
+CASE_ORDER = PROBE_ORDER + CALLSITE_ORDER
 
 
 # ---------------------------------------------------------------------------
@@ -373,15 +587,27 @@ CASE_ORDER = list(CASES.keys())
 # ---------------------------------------------------------------------------
 
 
-def run_child(case_name, mode):
+def run_child(case_name, mode, device_arg="auto"):
     guard = NetworkGuard()
     guard.install()  # before any import of transformers (case functions import lazily)
     opened = []
     install_audit_hook(snapshot_roots(), opened)
+    device = _resolve_device(device_arg)
+    strict_value = None
+    try:
+        _ensure_repo_root()
+        from tst_utils.eval.local_snapshots import is_strict
+
+        strict_value = bool(is_strict())
+    except Exception:
+        strict_value = None
     ok = False
     error = None
     try:
-        CASES[case_name]()
+        if case_name in CALLSITE_CASES:
+            CALLSITE_CASES[case_name](device)
+        else:
+            CASES[case_name]()
         ok = True
     except Exception as exc:  # the probe reports the load failure, it does not hide it
         error = {"type": type(exc).__name__, "message": str(exc)}
@@ -393,6 +619,8 @@ def run_child(case_name, mode):
         "hub_attempts": guard.hub_attempts,
         "other_attempts": guard.other_attempts,
         "opened": opened,
+        "is_strict": strict_value,
+        "device": device,
     }
     print(json.dumps(result), flush=True)
     return 0
@@ -454,13 +682,14 @@ def parse_child_json(stdout):
     return None
 
 
-def run_one(case_name, mode, timeout):
+def run_one(case_name, mode, timeout, device_arg="auto"):
     env = os.environ.copy()
     if mode == "strict":
         env["HF_HUB_OFFLINE"] = "1"
-    else:  # online
+    else:  # online: never strict by construction
         env["HF_HUB_OFFLINE"] = "0"
         env.pop("TRANSFORMERS_OFFLINE", None)
+        env.pop("TP_REQUIRE_CACHED_MODELS", None)
     cmd = [
         sys.executable,
         os.path.abspath(__file__),
@@ -468,6 +697,8 @@ def run_one(case_name, mode, timeout):
         case_name,
         "--mode",
         mode,
+        "--device",
+        device_arg,
     ]
     try:
         proc = subprocess.run(
@@ -485,6 +716,7 @@ def run_one(case_name, mode, timeout):
             "hub_attempts": None,
             "other_attempts": None,
             "opened": [],
+            "is_strict": None,
             "returncode": None,
             "stderr_tail": ((exc.stderr or b"").decode("utf-8", "replace"))[-2000:]
             if isinstance(exc.stderr, (bytes, bytearray))
@@ -503,6 +735,7 @@ def run_one(case_name, mode, timeout):
             "hub_attempts": None,
             "other_attempts": None,
             "opened": [],
+            "is_strict": None,
         }
     result["returncode"] = proc.returncode
     if proc.stderr:
@@ -514,6 +747,10 @@ def verdict_for(result):
     if result.get("case") == POSITIVE_CONTROL_NAME:
         hub = result.get("hub_attempts")
         return isinstance(hub, int) and hub >= 1
+    if result.get("mode") == "strict" and result.get("is_strict") is not True:
+        return False
+    if result.get("mode") == "online" and result.get("is_strict") is not False:
+        return False
     return (
         result.get("ok") is True
         and result.get("hub_attempts") == 0
@@ -547,6 +784,18 @@ def main(argv=None):
         default=DEFAULT_TIMEOUT_PER_CASE,
         help="per-case subprocess timeout in seconds",
     )
+    parser.add_argument(
+        "--device",
+        choices=["auto", "cuda", "cpu"],
+        default="auto",
+        help="device for call-site cases (default: auto = cuda if available)",
+    )
+    parser.add_argument(
+        "--suite",
+        choices=["probe", "callsites", "all"],
+        default="all",
+        help="which case suite to run (default: all)",
+    )
     args = parser.parse_args(argv)
 
     if args.case is not None:
@@ -554,17 +803,30 @@ def main(argv=None):
             parser.error("--mode is required with --case")
         if args.case not in CASES:
             parser.error(f"unknown case {args.case!r}; known: {', '.join(CASE_ORDER)}")
-        return run_child(args.case, args.mode)
+        return run_child(args.case, args.mode, args.device)
 
+    if args.suite == "probe":
+        suite_cases = list(PROBE_ORDER)
+    elif args.suite == "callsites":
+        suite_cases = list(CALLSITE_ORDER)
+    else:
+        suite_cases = list(CASE_ORDER)
     if args.cases:
-        selected = [name.strip() for name in args.cases.split(",") if name.strip()]
-        unknown = [name for name in selected if name not in CASES]
+        requested = [name.strip() for name in args.cases.split(",") if name.strip()]
+        unknown = [name for name in requested if name not in CASES]
         if unknown:
             parser.error(
                 f"unknown case(s) {unknown}; known: {', '.join(CASE_ORDER)}"
             )
+        outside = [name for name in requested if name not in suite_cases]
+        if outside:
+            parser.error(
+                f"case(s) {outside} not in --suite {args.suite}; "
+                f"suite has: {', '.join(suite_cases)}"
+            )
+        selected = requested
     else:
-        selected = list(CASE_ORDER)
+        selected = suite_cases
 
     jobs = []
     for name in selected:
@@ -572,11 +834,11 @@ def main(argv=None):
         for mode in modes:
             jobs.append((name, mode))
 
-    print(f"{'case':28s} {'mode':7s} {'ok':5s} {'hub':>4s} {'other':>6s} {'verdict':7s} error")
+    print(f"{'case':28s} {'mode':7s} {'strict':6s} {'ok':5s} {'hub':>4s} {'other':>6s} {'verdict':7s} error")
     results = []
     all_pass = True
     for name, mode in jobs:
-        result = run_one(name, mode, args.timeout_per_case)
+        result = run_one(name, mode, args.timeout_per_case, args.device)
         passed = verdict_for(result)
         result["verdict"] = "PASS" if passed else "FAIL"
         all_pass = all_pass and passed
@@ -584,7 +846,8 @@ def main(argv=None):
         error = result.get("error")
         error_text = "" if not error else f"{error.get('type')}: {error.get('message')}"
         print(
-            f"{name:28s} {mode:7s} {str(result.get('ok')):5s} "
+            f"{name:28s} {mode:7s} {str(result.get('is_strict')):6s} "
+            f"{str(result.get('ok')):5s} "
             f"{fmt_attempts(result.get('hub_attempts')):>4s} "
             f"{fmt_attempts(result.get('other_attempts')):>6s} "
             f"{result['verdict']:7s} {error_text}"
@@ -608,7 +871,7 @@ def main(argv=None):
     ):
         print(f"{label} {versions[label]}")
 
-    if POSITIVE_CONTROL_NAME not in selected:
+    if POSITIVE_CONTROL_NAME not in selected and args.suite != "callsites":
         print("note: positive control not run (--cases subset); verdict covers executed cases only")
     return 0 if all_pass else 1
 
