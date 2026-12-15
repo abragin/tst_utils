@@ -3,15 +3,22 @@ Meaning preservation: LaBSE cosine similarity, BERTScore F1 and a length penalty
 
 Model revisions
 ---------------
-The LaBSE loads in calc_labse_embeddings pass revision=LABSE_REVISION, so they name
-their Hub commit at every run.
+Both loads are pinned through the snapshot registry (task
+2026-12-13-hub-free-scorer-loads, reversing the unpinned-load decision of
+2026-10-06). The LaBSE loads in calc_labse_embeddings read the resolver path of
+LABSE_MODEL_NAME, so the pinned snapshot in SCORER_SNAPSHOTS (the registry
+revision LABSE_REVISION is derived from) is the commit they load.
 
-The BERTScore path does not, and it cannot by argument. b_score calls
-bert_score.score(..., lang='ru'), and the library names and loads the model itself:
-lang2model is a defaultdict whose fallback is bert-base-multilingual-cased, so 'ru'
-resolves that model, and model2layers gives layer 9. bert_score.score takes no
-revision parameter. Tallin's cache holds one snapshot of that model,
-3f076fdb1ab68d5b2880cb87a0886f315b8146f8, measured on 2026-10-06.
+The BERTScore path loads mBERT by path too. b_score calls
+bert_score.score(..., model_type=<mBERT snapshot path>, num_layers=9,
+use_fast_tokenizer=False) instead of lang='ru': bert_score.score takes no
+revision parameter, and its lang2model table has no path key, so the layer
+must be given explicitly. The form is the same load the lang='ru' form made:
+lang2model['ru'] resolves bert-base-multilingual-cased (the table's
+defaultdict fallback), model2layers gives layer 9 for it, and the tokenizer
+loads slow (use_fast_tokenizer defaults to False). The assert that "t5" is not
+in the path guards the library's t5 branch, which is keyed on that substring
+of model_type.
 
 What pins the BERTScore path instead is the library version. It is recorded in
 docs/environment_pip.txt and checked by tools/check_tallin_drift.sh. Read that
@@ -24,7 +31,8 @@ from datasets import Dataset
 import numpy as np
 import pandas as pd
 import bert_score
-from tst_utils.eval.model_names import LABSE_MODEL_NAME, LABSE_REVISION
+from tst_utils.eval.local_snapshots import resolve_snapshot
+from tst_utils.eval.model_names import LABSE_MODEL_NAME
 import torch
 import torch.nn.functional as F
 from torch.utils.data import DataLoader
@@ -71,8 +79,9 @@ def labse_embeddings(texts, labse_model, labse_tokenizer, batch_size=16):
 
 def calc_labse_embeddings(texts):
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
-    model = AutoModel.from_pretrained(LABSE_MODEL_NAME, revision=LABSE_REVISION).to(device)
-    tokenizer = AutoTokenizer.from_pretrained(LABSE_MODEL_NAME, revision=LABSE_REVISION)
+    labse_path = resolve_snapshot(LABSE_MODEL_NAME)
+    model = AutoModel.from_pretrained(labse_path).to(device)
+    tokenizer = AutoTokenizer.from_pretrained(labse_path)
     model.eval()
     return labse_embeddings(texts, model, tokenizer)
 
@@ -128,7 +137,17 @@ def length_penalty(texts, styled_texts):
 
 def b_score(texts, styled_texts):
     """Compute BERTScore F1 for given text pairs."""
-    P, R, F1 = bert_score.score(list(texts), list(styled_texts), lang='ru', verbose=False)
+    # The lang='ru' form resolved bert-base-multilingual-cased at layer 9 with
+    # the slow tokenizer inside the library (see the module docstring); the
+    # by-path form below is that same load, pinned. bert_score branches on
+    # "t5" in model_type, hence the assert.
+    model_path = resolve_snapshot("bert-base-multilingual-cased")
+    assert "t5" not in model_path
+    P, R, F1 = bert_score.score(
+        list(texts), list(styled_texts),
+        model_type=model_path, num_layers=9, use_fast_tokenizer=False,
+        verbose=False,
+    )
     raw_score = F1.numpy()
     return raw_score
 

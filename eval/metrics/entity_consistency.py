@@ -94,7 +94,8 @@ from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 
-from tst_utils.eval.model_names import LABSE_REVISION
+from tst_utils.eval.local_snapshots import resolve_snapshot
+from tst_utils.eval.model_names import LABSE_MODEL_NAME, SCORER_SNAPSHOTS
 
 LOG = logging.getLogger(__name__)
 
@@ -108,10 +109,11 @@ ACTIVE_TYPES = PERSON_TYPES | LOCATION_TYPES
 # when consecutive FIRST/MIDDLE/LAST tokens are joined into one span.
 _ALL_PERSON_TYPES = PERSON_TYPES | {"PERSON"}
 
-# The Hub commit that _load_ner pins. Measured on tallin on 2026-10-06: the only
-# snapshot in the cache, and the value the unpinned load already resolved. The
-# model name stays inline in _load_ner; it is not in tst_utils/eval/model_names.py.
-NER_REVISION = "fc6b2c5a2c5d7c82da7416f7fd9c055159bbb984"
+# The Hub commit that _load_ner pins, taken from the scorer snapshot registry
+# (SCORER_SNAPSHOTS in tst_utils/eval/model_names.py; task
+# 2026-12-13-hub-free-scorer-loads). NER_REVISION stays importable from this
+# module for existing readers; the registry is the one pin source.
+NER_REVISION = SCORER_SNAPSHOTS["Gherman/bert-base-NER-Russian"]["revision"]
 
 
 def _string_sim(a: str, b: str) -> float:
@@ -204,8 +206,7 @@ class EntityConsistencyScorer:
         device_id = 0 if device == "cuda" else -1
         return pipeline(
             "ner",
-            model="Gherman/bert-base-NER-Russian",
-            revision=NER_REVISION,
+            model=resolve_snapshot("Gherman/bert-base-NER-Russian"),
             aggregation_strategy="simple",
             device=device_id,
         )
@@ -253,8 +254,7 @@ class EntityConsistencyScorer:
         except ImportError:
             raise ImportError("sentence_transformers is required for use_labse=True.")
         self._labse = SentenceTransformer(
-            "cointegrated/LaBSE-en-ru",
-            revision=LABSE_REVISION,
+            resolve_snapshot(LABSE_MODEL_NAME),
             device=self.device,
         )
         LOG.info("LaBSE loaded")
@@ -275,13 +275,16 @@ class EntityConsistencyScorer:
             except ImportError:
                 raise ImportError("transformers is required for use_bert_score=True.")
             import torch
-            # Unpinned by a host decision of 2026-10-06. No call site in the
-            # repository passes a string to bert_score_model, so a revision
-            # argument here would be a path nothing exercises. The default
-            # bert_score_model=None path reuses the NER encoder above, and
-            # NER_REVISION therefore covers it.
-            tokenizer = AutoTokenizer.from_pretrained(self.bert_score_model)
-            model = AutoModel.from_pretrained(self.bert_score_model)
+            # The string is a SCORER_SNAPSHOTS hub id, resolved to its pinned
+            # snapshot (task 2026-12-13-hub-free-scorer-loads, reversing the
+            # unpinned-load decision of 2026-10-06). No call site in the
+            # repository passes a string to bert_score_model, so this remains
+            # the unexercised branch. The default bert_score_model=None path
+            # reuses the NER encoder above, and NER_REVISION therefore
+            # covers it.
+            bert_score_path = resolve_snapshot(self.bert_score_model)
+            tokenizer = AutoTokenizer.from_pretrained(bert_score_path)
+            model = AutoModel.from_pretrained(bert_score_path)
             model = model.to(self.device).eval()
             self._bert_scorer = (tokenizer, model)
             LOG.info("BERTScorer loaded: %s", self.bert_score_model)

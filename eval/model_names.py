@@ -3,9 +3,6 @@ EN_RU_DOSTOEVSKY_MODEL_NAME = "abragin/opus-mt-en-ru-ft-dostoevsky"
 EN_RU_TOLSTOY_MODEL_NAME = "abragin/opus-mt-en-ru-ft-tolstoy"
 GPT_SMALL_TST_MODEL_NAME = "abragin/rugpt3small_tst"
 LABSE_MODEL_NAME = "cointegrated/LaBSE-en-ru"
-# The Hub commit the LaBSE loads pin. Measured on tallin on 2026-10-06: the only
-# snapshot in the cache, and the value the unpinned load already resolved.
-LABSE_REVISION = "cf0714e606d4af551e14ad69a7929cd6b0da7f7e"
 PERPL_MODEL_NAME = 'ai-forever/rugpt3small_based_on_gpt2'
 
 # The scorer snapshot registry (task 2026-12-13-hub-free-scorer-loads, S2;
@@ -96,6 +93,13 @@ SCORER_SNAPSHOTS = {
         ],
     },
 }
+
+# The Hub commit the LaBSE loads pin, derived from the registry entry above
+# so the two can never drift (task 2026-12-13-hub-free-scorer-loads, S3): the
+# registry is the one pin source. (Measured on tallin on 2026-10-06: the only
+# snapshot in the cache, and the value the unpinned load already resolved.)
+LABSE_REVISION = SCORER_SNAPSHOTS["cointegrated/LaBSE-en-ru"]["revision"]
+
 STYLE_MODEL = "abragin/ruBert-style-v2"
 # The entry of style_encoders.json that STYLE_MODEL names.
 STYLE_ENCODER_KEY = "base_v2"

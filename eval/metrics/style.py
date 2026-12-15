@@ -3,9 +3,14 @@ import os
 from dataclasses import dataclass, field
 
 from huggingface_hub import snapshot_download
+from huggingface_hub.errors import LocalEntryNotFoundError
 from sentence_transformers import SentenceTransformer
 from tst_utils.eval.data.style_store import measure_normalization, style_text_key
 from tst_utils.eval import model_names
+from tst_utils.eval.local_snapshots import (
+    ScorerSnapshotMissingError,
+    is_strict,
+)
 from tst_utils.eval.style_encoder_registry import (
     get_encoder,
     get_excluded_filenames,
@@ -81,17 +86,65 @@ def check_snapshot_hashes(directory, expected_file_sha256, excluded_filenames):
     return dict(computed)
 
 
+def _missing_registered_files(snapshot_path, entry):
+    if snapshot_path is None:
+        return list(entry["file_sha256"])
+    return [
+        name
+        for name in entry["file_sha256"]
+        if not os.path.isfile(os.path.join(snapshot_path, name))
+    ]
+
+
+def _resolve_style_snapshot(entry):
+    """Local snapshot folder of a style encoder entry (decision 8).
+
+    Presence first: a cache-only snapshot_download, then every file of the
+    entry's file_sha256 must be present (a partial folder returns from
+    snapshot_download with no error, so the check is load-bearing). Missing
+    or partial: strict mode raises ScorerSnapshotMissingError naming the
+    encoder hub id, the revision and the missing files; otherwise the
+    snapshot downloads at the revision as before and the presence check
+    runs again. Hash verification is the caller's next step in both cases.
+    """
+    hub_id = entry["hub_id"]
+    revision = entry["revision"]
+    try:
+        snapshot_path = snapshot_download(
+            hub_id, revision=revision, local_files_only=True
+        )
+    except LocalEntryNotFoundError:
+        snapshot_path = None
+    missing = _missing_registered_files(snapshot_path, entry)
+    if not missing:
+        return snapshot_path
+    if is_strict():
+        raise ScorerSnapshotMissingError(hub_id, revision, missing)
+    snapshot_path = snapshot_download(hub_id, revision=revision)
+    missing = _missing_registered_files(snapshot_path, entry)
+    if missing:
+        raise ScorerSnapshotMissingError(hub_id, revision, missing)
+    return snapshot_path
+
+
 def load_style_encoder(key):
     """Load the style encoder registered under `key`, checked on load.
 
-    Resolves the Hub snapshot first, checks every file of that directory
+    Resolves the Hub snapshot first (presence check, then strict-or-download;
+    see `_resolve_style_snapshot`), checks every file of that directory
     against the registry entry, and loads the model from that path, so
-    the bytes it checks are the bytes it loads.
+    the bytes it checks are the bytes it loads. A partial snapshot does not
+    show as a changed snapshot: it raises ScorerSnapshotMissingError in
+    strict mode before any hash is computed, while a complete and changed
+    snapshot still raises StyleEncoderIntegrityError below.
 
     Raises:
         NotImplementedError: for a `local_only` entry, naming the machine
             that holds the bytes.
-        StyleEncoderIntegrityError: if the snapshot differs from the entry.
+        ScorerSnapshotMissingError: in strict mode, if the snapshot is
+            missing or partial (or still partial after a download).
+        StyleEncoderIntegrityError: if the (complete) snapshot differs
+            from the entry.
     """
     entry = get_encoder(key)
     if "local_only" in entry:
@@ -99,9 +152,7 @@ def load_style_encoder(key):
             f"load not implemented for style encoder {key!r}; "
             f"the bytes live on {entry['local_only']}"
         )
-    snapshot_path = snapshot_download(
-        entry["hub_id"], revision=entry["revision"]
-    )
+    snapshot_path = _resolve_style_snapshot(entry)
     check_snapshot_hashes(
         snapshot_path, entry["file_sha256"], get_excluded_filenames()
     )

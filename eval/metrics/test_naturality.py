@@ -121,32 +121,33 @@ class TestNaturalityScore:
 # ---------------------------------------------------------------------------
 
 class TestModelRevision:
-    """The perplexity load is unpinned, so this test watches the default branch.
+    """The perplexity load reads the pinned snapshot, and this test pins it.
 
-    calculate_perplexity builds its model inside the function and returns
-    (likelihoods, weights), so it exposes no config. This test therefore performs
-    its own load. That is one extra model load in the suite, and it is deliberate.
+    calculate_perplexity resolves PERPL_MODEL_NAME through the snapshot
+    registry and loads by path, so the config it reads is the pinned commit's
+    (refs/pr/6; task 2026-12-13-hub-free-scorer-loads, reversing the
+    unpinned-load decision of 2026-10-06). calculate_perplexity returns
+    (likelihoods, weights) and exposes no config, so this test performs its
+    own load through the same resolver path. That is one extra model load in
+    the suite, and it is deliberate: it proves the load reads the pinned
+    snapshot, not whatever the default branch holds today.
 
-    The expected value is refs/main as measured on tallin on 2026-10-06. A failure
-    here means the default branch of the Hub repository moved, not that the code
-    broke. Read docs/inbox/2026-10-06-unpinned-load-mixes-two-commits.md before you
-    change the expected value: the model loads its config and its weights from two
-    different commits, and this hash is the config's commit only.
-
-    The test needs the Hub to be reachable. With a warm cache and no network, the
-    load resolves the cached snapshot and the assertion passes without checking the
-    Hub.
+    Model-dependent, as the guard it replaces was: it needs the pinned
+    snapshot in the local cache (in strict mode resolve_snapshot raises
+    ScorerSnapshotMissingError when it is absent or partial), so it runs
+    where the cache holds it, e.g. a tallin job container.
     """
 
-    EXPECTED_CONFIG_REVISION = 'a9307e696cd3c5b7f953ff4cb19d76a4d81821d5'
+    EXPECTED_CONFIG_REVISION = '0dc3542988c6f6475797ce6d019dce7cb0081e86'
 
     def test_perplexity_model_config_revision(self):
         from transformers import AutoModelForCausalLM
 
+        from tst_utils.eval.local_snapshots import resolve_snapshot
         from tst_utils.eval.model_names import PERPL_MODEL_NAME
 
         model = AutoModelForCausalLM.from_pretrained(
-            PERPL_MODEL_NAME,
+            resolve_snapshot(PERPL_MODEL_NAME),
             use_safetensors=True,
         )
         assert model.config._commit_hash == self.EXPECTED_CONFIG_REVISION
