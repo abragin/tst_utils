@@ -20,9 +20,11 @@ loads slow (use_fast_tokenizer defaults to False). The assert that "t5" is not
 in the path guards the library's t5 branch, which is keyed on that substring
 of model_type.
 
-What pins the BERTScore path instead is the library version. It is recorded in
-docs/environment_pip.txt and checked by tools/check_tallin_drift.sh. Read that
-version with importlib.metadata.version('bert-score') and never with
+The snapshot registry pins the model; the bert_score library version pins the
+computation (the layer table and the tokenizer default above are library
+behaviour, so they hold only at the recorded version). That version is recorded
+in docs/environment_pip.txt and checked by tools/check_tallin_drift.sh. Read it
+with importlib.metadata.version('bert-score') and never with
 bert_score.__version__: on tallin the metadata reports 0.3.13 and the attribute
 reports 0.3.12, so the attribute lags the installed distribution.
 """

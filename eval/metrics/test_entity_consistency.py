@@ -309,27 +309,27 @@ class TestSpanMerging:
 # ---------------------------------------------------------------------------
 # Model revision guards
 #
-# What these two tests detect, and what they do not. Each load is pinned to its
-# constant, so config._commit_hash returns that constant by construction. The test
-# therefore catches the removal of the revision= argument, and it catches it only
-# after the Hub default branch has moved away from the pinned commit. It does not
-# fire when the default branch moves while the argument is in place: that is what
-# the pin is for. A host decision of 2026-10-06 chose this guard over a second,
-# unpinned load that would compare the two hashes.
-#
-# config._commit_hash names the commit the config resolved at. It says nothing
-# about which weights loaded. See docs/inbox/2026-10-06-unpinned-load-mixes-two-commits.md.
+# Both loads now read the pinned registry snapshot by path (resolve_snapshot;
+# task 2026-12-13-hub-free-scorer-loads), so there is no revision= argument
+# left to guard. config._commit_hash of a load from .../snapshots/<sha> is
+# read from that path, so it returns the pinned sha by construction: these
+# tests confirm that the loaded config is the pinned snapshot's, and nothing
+# about which weights loaded. (Before 2026-12-15 the loads passed
+# revision=<constant> by Hub name, and the tests caught the removal of that
+# argument once the Hub default branch moved.)
 # ---------------------------------------------------------------------------
 
 class TestModelRevisions:
     def test_ner_loads_at_pinned_revision(self, scorer):
-        """_load_ner passes revision=NER_REVISION, so the config resolves there."""
+        """_load_ner loads the registry snapshot by path, so the config
+        resolves at NER_REVISION (the registry sha for the NER model)."""
         from tst_utils.eval.metrics.entity_consistency import NER_REVISION
 
         assert scorer._ner.model.config._commit_hash == NER_REVISION
 
     def test_labse_loads_at_pinned_revision(self, scorer_labse):
-        """_ensure_labse passes revision=LABSE_REVISION.
+        """_ensure_labse loads the registry snapshot by path, so the config
+        resolves at LABSE_REVISION (derived from the registry entry).
 
         LaBSE loads lazily, so the assertion follows a call that triggers the load.
         """

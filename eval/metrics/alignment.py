@@ -110,6 +110,10 @@ def resolve_aligner_snapshot(model):
     return _resolve_aligner_model(model)[1]
 
 
+# A by-path load of the fast mBERT tokenizer logs transformers 4.57.3's
+# "incorrect regex pattern ... fix_mistral_regex=True" warning; it is harmless
+# here (with the flag unset the code only warns), and setting
+# fix_mistral_regex=True would change tokenization -- do not set it.
 def _production_aligner_tokenizer(hub_id, model_path, current_tokenizer=None):
     """The tokenizer production aligners use for `hub_id`, from `model_path`.
 

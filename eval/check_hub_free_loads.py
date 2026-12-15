@@ -131,6 +131,23 @@ def _resolve_device(device_arg):
         return "cpu"
 
 
+def _check_pins_match_registry(pins=None):
+    """Sorted hub ids where this file's PINS copy differs from the registry.
+
+    PINS stays a deliberate copy (the S1 probe cases stay independent of the
+    resolver), but a pin change in SCORER_SNAPSHOTS must not silently leave
+    the probe testing the old sha: main() refuses to run on any mismatch.
+    """
+    _ensure_repo_root()
+    from tst_utils.eval.model_names import SCORER_SNAPSHOTS
+
+    registry = {hub_id: entry["revision"]
+                for hub_id, entry in SCORER_SNAPSHOTS.items()}
+    mine = PINS if pins is None else pins
+    return sorted(hub_id for hub_id in set(registry) | set(mine)
+                  if registry.get(hub_id) != mine.get(hub_id))
+
+
 # ---------------------------------------------------------------------------
 # Network guard (child only)
 # ---------------------------------------------------------------------------
@@ -763,6 +780,14 @@ def fmt_attempts(value):
 
 
 def main(argv=None):
+    mismatch = _check_pins_match_registry()
+    if mismatch:
+        print(
+            "error: PINS in check_hub_free_loads.py differs from "
+            f"SCORER_SNAPSHOTS for: {', '.join(mismatch)}",
+            file=sys.stderr,
+        )
+        return 2
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--case", default=None, help="child mode: run one case")
     parser.add_argument(

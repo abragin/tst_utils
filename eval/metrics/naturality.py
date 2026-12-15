@@ -15,9 +15,10 @@ reaches transformers' conversion-PR lookup, which the old unpinned by-name load
 triggered because main has no safetensors file.
 
 This reverses the unpinned-load decision of 2026-10-06 (task
-2026-12-13-hub-free-scorer-loads; see
-docs/inbox/2026-10-06-unpinned-load-mixes-two-commits.md for the history behind
-it). At that time no single cached commit held both the tokenizer files and a
+2026-12-13-hub-free-scorer-loads; the history and the two-commit load
+measurement are in docs/tasks/complete/2026-10-03-pin-scorer-model-revisions/,
+goal-context section 5). At that time no single cached commit held both the
+tokenizer files and a
 safetensors file, so the unpinned load mixed config and tokenizer from
 a9307e696c... (refs/main) with weights from 0dc35429.... The pin now names the
 second commit directly, complete, and test_naturality.py asserts the loaded
