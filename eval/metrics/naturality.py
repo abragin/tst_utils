@@ -40,6 +40,10 @@ def calculate_perplexity(model_output, aggregate=False, sep='\n', batch_size=32)
     weighted-average CE loss over the full list.
     """
     device = 'cuda' if torch.cuda.is_available() else 'cpu'
+    # A load on each call, on purpose: the caller frees the GPU after each
+    # scoring step (scoring._free_gpu) for the 8 GB card of tallin. A
+    # per-process cache was dropped on 2026-12-17: docs/evaluation.md, the
+    # paragraph on _free_gpu.
     model_path = resolve_snapshot(PERPL_MODEL_NAME)
     model = AutoModelForCausalLM.from_pretrained(
         model_path,
