@@ -339,3 +339,19 @@ def test_books_wrappers_pass_the_keyword_through(cls):
     with pytest.raises(ValueError, match="does not end an encoded sentence"):
         cls(books_df, **kwargs)
     cls(books_df, allow_tokenizer_mismatch=True, **kwargs)
+
+
+@pytest.mark.parametrize("cls", [BooksDataset, BooksIterableDataset])
+def test_books_wrappers_pass_target_col_through(cls):
+    # Before 2026-12-20 BooksDataset dropped target_col, so ChapterDataset
+    # always read 'text_ru' and a frame without that column raised KeyError.
+    renamed_df = books_df.rename(columns={'text_ru': 'text_target'})
+    ds = cls(
+        renamed_df, tokenizer=tokenizer, source_cols=['text_source_opt1'],
+        model_type='T5', length_sampler=length_sampler,
+        max_side_length=max_side_length, target_col='text_target',
+    )
+    books_ds = ds.books_dataset if cls is BooksIterableDataset else ds
+    for chapter_ds in books_ds.chapter_datasets:
+        assert chapter_ds.target_col == 'text_target'
+        assert chapter_ds.texts_target == books_df['text_ru'].tolist()
