@@ -359,6 +359,78 @@ def test_unregistered_checkpoint_has_no_identity(tiny_registry):
     assert ts.verified_identity is None
 
 
+def _extra_entry(name="extra-tiny"):
+    return {"name": name, "paths": ["tiny"], "encoder_key": "base_v1",
+            "trained_scale": "unit", "model_name": "tiny", "model_type": "GPT",
+            "ctrl_embed_dim": CTRL_DIM,
+            "missing_keys": [{"key": "model.transformer.wte.weight",
+                              "kind": "tied_alias",
+                              "tied_to": "model.lm_head.weight"}]}
+
+
+def test_extra_registry_unset_is_unchanged(tiny_registry, monkeypatch):
+    monkeypatch.delenv(ts_mod.EXTRA_REGISTRY_ENV, raising=False)
+    path = tiny_registry("unit")
+    sha = ts_mod.checkpoint_sha256(path)
+    entry = ts_mod.registered_checkpoint(sha)
+    assert entry["registry"] == "main" and entry["sha256"] == sha
+    assert ts_mod.registered_checkpoint("0" * 64) is None
+
+
+def test_extra_only_sha256_loads_and_is_marked_extra(tmp_path, tiny_registry, monkeypatch):
+    path = tiny_registry("unit", register=False)
+    sha = ts_mod.checkpoint_sha256(path)
+    extra = tmp_path / "extra.json"
+    extra.write_text(_json.dumps({"checkpoints": {}}))
+    monkeypatch.setenv(ts_mod.EXTRA_REGISTRY_ENV, str(extra))
+    # read at each call: absent now, present after the file gains the entry
+    assert ts_mod.registered_checkpoint(sha) is None
+    extra.write_text(_json.dumps({"checkpoints": {sha: _extra_entry()}}))
+    entry = ts_mod.registered_checkpoint(sha)
+    assert entry["registry"] == "extra" and entry["sha256"] == sha
+    ts, _ = _load(path)
+    assert ts.verified_identity is not None
+
+
+def test_extra_registry_missing_or_bad_shape_raises(tmp_path, tiny_registry, monkeypatch):
+    path = tiny_registry("unit")
+    sha = ts_mod.checkpoint_sha256(path)
+    extra = tmp_path / "extra.json"
+    monkeypatch.setenv(ts_mod.EXTRA_REGISTRY_ENV, str(extra))
+    with pytest.raises(ts_mod.TinyStylerProvenanceError, match="extra"):
+        ts_mod.registered_checkpoint(sha)
+    for bad in ('{"nope": {}}', 'not json', '{"checkpoints": []}',
+                '{"checkpoints": {"x": 1}}'):
+        extra.write_text(bad)
+        with pytest.raises(ts_mod.TinyStylerProvenanceError, match="extra"):
+            ts_mod.registered_checkpoint(sha)
+
+
+def test_extra_registry_clash_raises_and_equal_duplicate_is_main(tmp_path, tiny_registry, monkeypatch):
+    path = tiny_registry("unit")
+    sha = ts_mod.checkpoint_sha256(path)
+    main_path = tmp_path / "registry.json"
+    main_entry = dict(_json.loads(main_path.read_text())["checkpoints"][sha])
+    extra = tmp_path / "extra.json"
+    monkeypatch.setenv(ts_mod.EXTRA_REGISTRY_ENV, str(extra))
+    extra.write_text(_json.dumps({"checkpoints": {sha: dict(main_entry, name="other")}}))
+    with pytest.raises(ts_mod.TinyStylerProvenanceError, match="differing"):
+        ts_mod.registered_checkpoint(sha)
+    extra.write_text(_json.dumps({"checkpoints": {sha: main_entry}}))
+    entry = ts_mod.registered_checkpoint(sha)
+    assert entry["registry"] == "main" and entry["name"] == main_entry["name"]
+
+
+def test_extra_registry_main_only_sha_is_main(tmp_path, tiny_registry, monkeypatch):
+    path = tiny_registry("unit")
+    sha = ts_mod.checkpoint_sha256(path)
+    extra = tmp_path / "extra.json"
+    extra.write_text(_json.dumps({"checkpoints": {"f" * 64: _extra_entry()}}))
+    monkeypatch.setenv(ts_mod.EXTRA_REGISTRY_ENV, str(extra))
+    assert ts_mod.registered_checkpoint(sha)["registry"] == "main"
+    assert ts_mod.registered_checkpoint("f" * 64)["registry"] == "extra"
+
+
 def test_missing_learned_key_raises_at_load(tiny_registry):
     path = tiny_registry("unit", drop=("model.transformer.ln_f.weight",))
     with pytest.raises(ts_mod.TinyStylerProvenanceError, match="missing"):

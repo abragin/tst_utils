@@ -17,6 +17,10 @@ _VALID_ASSERT_NORM = {"normalized", "unnormalized", None}
 # inference provenance, keyed by the sha256 of the safetensors file.
 CHECKPOINT_REGISTRY_PATH = os.path.join(os.path.dirname(__file__),
                                         "tinystyler_checkpoints.json")
+# S5: an extra registry file (same JSON shape) named by this environment
+# variable, for candidates that load offline before they enter the main
+# registry. Read at each registered_checkpoint call; fails closed (below).
+EXTRA_REGISTRY_ENV = "TINYSTYLER_EXTRA_REGISTRY"
 # The assert_norm value that matches each registered trained scale.
 SCALE_TO_ASSERT_NORM = {"unit": "normalized", "raw": "unnormalized"}
 
@@ -33,15 +37,57 @@ def checkpoint_sha256(path):
     return digest.hexdigest()
 
 
+def _read_extra_registry(path):
+    """The extra registry's checkpoints dict. FAILS CLOSED: any problem raises."""
+    try:
+        with open(path) as handle:
+            data = json.load(handle)
+    except (OSError, ValueError) as exc:
+        raise TinyStylerProvenanceError(
+            f"extra checkpoint registry {path!r} (from ${EXTRA_REGISTRY_ENV}) "
+            f"is missing or unreadable: {exc}") from exc
+    checkpoints = data.get("checkpoints") if isinstance(data, dict) else None
+    if not isinstance(checkpoints, dict) or not all(
+            isinstance(entry, dict) for entry in checkpoints.values()):
+        raise TinyStylerProvenanceError(
+            f"extra checkpoint registry {path!r} (from ${EXTRA_REGISTRY_ENV}) "
+            "does not have the shape {'checkpoints': {sha256: entry}}")
+    return checkpoints
+
+
 def registered_checkpoint(sha256):
-    """The registry entry of a checkpoint file's sha256, or None."""
+    """The registry entry of a checkpoint file's sha256, or None.
+
+    The main registry wins. When $TINYSTYLER_EXTRA_REGISTRY is set, the extra
+    file is read too (at each call, no cache): a sha256 in both files with
+    differing entries raises, equal entries return the main one, and an
+    extra-only sha256 returns the extra entry. Set-but-broken extra file
+    raises with no fallback to the main registry. The returned entry gains
+    "sha256" and "registry" ("main" or "extra").
+    """
     with open(CHECKPOINT_REGISTRY_PATH) as handle:
         registry = json.load(handle)
-    entry = registry["checkpoints"].get(sha256)
-    if entry is None:
+    main_entry = registry["checkpoints"].get(sha256)
+    extra_entry = None
+    if EXTRA_REGISTRY_ENV in os.environ:
+        extra_entry = _read_extra_registry(
+            os.environ[EXTRA_REGISTRY_ENV]).get(sha256)
+    if main_entry is not None and extra_entry is not None:
+        if dict(main_entry) != dict(extra_entry):
+            raise TinyStylerProvenanceError(
+                f"checkpoint {sha256} is in both the main registry and the "
+                f"extra registry (${EXTRA_REGISTRY_ENV}) with differing "
+                "entries; refusing to guess which one governs it")
+        entry, source = main_entry, "main"
+    elif main_entry is not None:
+        entry, source = main_entry, "main"
+    elif extra_entry is not None:
+        entry, source = extra_entry, "extra"
+    else:
         return None
     entry = dict(entry)
     entry["sha256"] = sha256
+    entry["registry"] = source
     return entry
 
 
