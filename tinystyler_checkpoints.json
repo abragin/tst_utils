@@ -73,6 +73,20 @@
       "missing_keys": [
         {"key": "model.transformer.wte.weight", "kind": "tied_alias", "tied_to": "model.lm_head.weight"}
       ]
+    },
+    "3cf519ba97bff867ccf6908212499420f030ebadebc7fb9cdb46b2693ca29ce5": {
+      "name": "reweighted-79110 (2B step-5 GPT, checkpoint-79110: 89194 continued on the reweighted mix)",
+      "paths": [
+        "18 phase 2B GPT retrain/results/reweighted_train_v1/checkpoint-79110/model.safetensors"
+      ],
+      "encoder_key": "base_v2",
+      "trained_scale": "unit",
+      "model_name": "ai-forever/rugpt3small_based_on_gpt2",
+      "model_type": "GPT",
+      "ctrl_embed_dim": 768,
+      "missing_keys": [
+        {"key": "model.transformer.wte.weight", "kind": "tied_alias", "tied_to": "model.lm_head.weight"}
+      ]
     }
   }
 }
