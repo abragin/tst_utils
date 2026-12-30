@@ -47,7 +47,7 @@
       ]
     },
     "17b86d477483a9b245c764314b578bf8a6f8c6f6257a1c4b5a23ec0f93e0d9b4": {
-      "name": "2B step-1 GPT (checkpoint-89194, train_short_v2 + legacy + LLM sets)",
+      "name": "ts-gpts-v2-lean (2B step-1 GPT, checkpoint-89194, train_short_v2 + legacy + LLM sets)",
       "paths": [
         "18 phase 2B GPT retrain/results/gpt_train_v1/checkpoint-89194/model.safetensors"
       ],
@@ -75,7 +75,7 @@
       ]
     },
     "3cf519ba97bff867ccf6908212499420f030ebadebc7fb9cdb46b2693ca29ce5": {
-      "name": "reweighted-79110 (2B step-5 GPT, checkpoint-79110: 89194 continued on the reweighted mix)",
+      "name": "ts-gpts-v2-style (2B step-5 GPT, reweighted-79110, checkpoint-79110: 89194 continued on the reweighted mix)",
       "paths": [
         "18 phase 2B GPT retrain/results/reweighted_train_v1/checkpoint-79110/model.safetensors"
       ],
