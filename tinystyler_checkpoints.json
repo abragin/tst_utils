@@ -4,8 +4,8 @@
     "d5ba57f2b215a69b28194c42af442536e530447e4855813ac7a16aca9f225b22": {
       "name": "folder-14 tst-tinystyler-styled-pph-rugpt3-small-v1 (checkpoint-114678)",
       "paths": [
-        "14 training tinystyler with better data/tst-tinystyler-styled-pph-rugpt3-small-v1/model.safetensors",
-        "14 training tinystyler with better data/tst-tinystyler-styled-pph-rugpt3-small-v1/checkpoint-114678/model.safetensors"
+        "models/folder14/model.safetensors",
+        "models/folder14/checkpoint-114678/model.safetensors"
       ],
       "encoder_key": "base_v1",
       "trained_scale": "unit",
